@@ -126,6 +126,7 @@ def compose(root: Path, config: Path, arguments: list[str]) -> int:
     command = docker_command(settings, env)
     compose_command = [*command, "compose", "--project-directory", str(root),
                        "-f", str(root / "compose.yaml"), *arguments[:position]]
+    storage_check = root / "deploy/check-postgres-storage.sh"
     stage = root / ".secrets/rootless"
     if rootless:
         stage /= compose_project(compose_command, env)
@@ -133,12 +134,12 @@ def compose(root: Path, config: Path, arguments: list[str]) -> int:
         validate_secrets(sources, api=api, listener=listener)
         if api and not frontend.is_file():
             raise ValueError(f"Frontend configuration is missing: {frontend}")
-        prepare_database(command, env, directory, expected=settings.database.require_existing,
-                         rootless=rootless)
+        prepare_database(command, env, directory, storage_check,
+                         expected=settings.database.require_existing, rootless=rootless)
         catalogue.mkdir(parents=True, exist_ok=True)
         if rootless:
             files = {"BACKEND_CONFIG": config, "DB_PASSWORD": sources["DB_PASSWORD"],
-                     "POSTGRES_PASSWORD": sources["DB_PASSWORD"]}
+                     "POSTGRES_PASSWORD": sources["DB_PASSWORD"], "POSTGRES_STORAGE_CHECK": storage_check}
             if api:
                 files["FRONTEND_CONFIG"] = frontend
                 for name in ("ADMIN_HASH", "SESSION_SECRET", "WINDY_KEY"):
@@ -166,6 +167,7 @@ def compose(root: Path, config: Path, arguments: list[str]) -> int:
                UI_READ_MOUNT_MODE="ro" if rootless else "ro,z",
                UI_BACKEND_CONFIG=str(stage / "BACKEND_CONFIG" if rootless else config),
                UI_FRONTEND_CONFIG=str(stage / "FRONTEND_CONFIG" if rootless else frontend),
+               UI_POSTGRES_STORAGE_CHECK=str(stage / "POSTGRES_STORAGE_CHECK" if rootless else storage_check),
                UI_POSTGRES_PASSWORD=str(stage / "POSTGRES_PASSWORD" if rootless
                                         else sources["DB_PASSWORD"]))
     env.update({f"UI_{name}": str(stage / name if rootless else path)

@@ -166,34 +166,8 @@ def validate_secrets(sources: dict[str, Path], *, api: bool, listener: bool) -> 
             raise ValueError("Invalid MQTT CA certificate file.") from None
 
 
-# Run in the daemon's user namespace. The standard entrypoint then runs as the
-# image's postgres account and never recursively takes ownership of existing data.
-CHECK_DATABASE = """
-entries=$(ls -A /data)
-if [ -z "$entries" ]; then
-    test "$1" = false || exit 21
-    if [ "$2" = true ]; then
-        test "$(stat -c %u /data)" = 0 ||
-            test "$(stat -c %u:%g /data)" = "$(id -u postgres):$(id -g postgres)" || exit 24
-        chmod 0700 /data
-        chown "$(id -u postgres):$(id -g postgres)" /data
-    fi
-else
-    test -f /data/PG_VERSION && test ! -L /data/PG_VERSION &&
-        test "$(cat /data/PG_VERSION)" = 16 && test -f /data/global/pg_control || exit 22
-    owner=$(id -u postgres)
-    test "$(stat -c %u /data)" = "$owner" || exit 23
-    if [ "$2" = false ]; then
-        # The image starts as root and would otherwise change ownership.
-        mismatch=$(find /data ! -uid "$owner" -print -quit)
-        test -z "$mismatch" || exit 23
-    fi
-fi
-"""
-
-
 def prepare_database(command: list[str], env: dict[str, str], directory: Path,
-                     *, expected: bool, rootless: bool) -> None:
+                     check: Path, *, expected: bool, rootless: bool) -> None:
     if not directory.exists():
         if expected or rootless:
             raise ValueError(f"Database directory is missing: {directory}")
@@ -216,10 +190,10 @@ def prepare_database(command: list[str], env: dict[str, str], directory: Path,
                 raise
         else:
             options.extend(["--security-opt", "label=level:" + label.split(":", 3)[3]])
-    result = subprocess.run([*command, "run", "--rm", "--network", "none", *options, "--mount", mount,
-                             "--entrypoint", "sh", POSTGRES_IMAGE, "-ec", CHECK_DATABASE,
-                             "check-database", str(expected).lower(), str(rootless).lower()],
-                            env=env)
+    result = subprocess.run([*command, "run", "--rm", "-i", "--network", "none", *options, "--mount", mount,
+                             "--entrypoint", "sh", POSTGRES_IMAGE, "-s", "--", "/data",
+                             str(expected).lower(), "prepare" if rootless else "check"],
+                            env=env, input=check.read_bytes())
     if result.returncode == 21:
         raise ValueError(f"Expected an existing PostgreSQL database at {directory}")
     if result.returncode == 22:
@@ -239,11 +213,10 @@ trap 'rm -rf -- "$temp"' EXIT
 tar -xf - -C "$temp"
 for source in "$temp"/*; do
     name=${source##*/}
-    if [ "$name" = POSTGRES_PASSWORD ]; then
-        owner="$(id -u postgres):$(id -g postgres)"
-    else
-        owner="$1:$1"
-    fi
+    case "$name" in
+        POSTGRES_PASSWORD|POSTGRES_STORAGE_CHECK) owner="$(id -u postgres):$(id -g postgres)" ;;
+        *) owner="$1:$1" ;;
+    esac
     target="/stage/$name"
     chmod 0600 "$source"
     chown "$owner" "$source"

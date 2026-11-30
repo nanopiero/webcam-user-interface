@@ -306,10 +306,32 @@ compatible with the selected daemon and are checked for PostgreSQL major version
 
 `database.host_data_directory` defaults to `"/data/db_ui"`. Relative database
 paths resolve against the backend TOML directory. `database.require_existing`
-defaults to `false`. After initializing production storage, set it to `true`
-to refuse accidental creation of a replacement cluster, including on an automatic
-container restart. The check runs before the image’s standard entrypoint. Initialization refuses
-to generate a replacement database password when existing storage is detected.
+defaults to `false`. This permits initialization of empty storage and reuses a
+compatible cluster if one is already present. With `true`, an existing
+compatible PostgreSQL 16 cluster is mandatory. Both settings reject nonempty
+storage that fails the cluster or ownership checks. Rootless deployments
+require the bind directory to exist in either mode. The container repeats the
+storage check before the image entrypoint runs, including on automatic restart.
+
+To reuse a cluster, point `database.host_data_directory` at the prepared
+cluster and set `database.require_existing = true`. Set the configured
+database name and user to the existing database and login. Put the existing
+login password in the private file referenced by `database.host_password_file`,
+then use the Compose wrapper to start services. The wrapper refuses missing
+credentials. The database health check connects to the container’s private network address
+and runs a SQL query before a normal Compose startup brings up its dependents.
+The default PostgreSQL host authentication rules check the supplied password. The image uses
+the supplied password to initialize a new cluster and preserves the login
+password stored by an existing cluster. If authentication fails, restore the
+correct password file and recreate the affected containers with the wrapper.
+The `init` command preserves an existing password file and refuses to generate
+a new one for an existing cluster.
+
+For a logical backup, temporarily use `require_existing = false` with a
+dedicated empty directory and start only PostgreSQL via the wrapper. Restore the
+archive with the standard PostgreSQL tools and verify row counts and timestamp
+ranges. Then set `require_existing = true` and run `webcam-ui compose up -d` to
+start the application against the restored cluster.
 
 When the administrator provisions a persistent volume, stop the deployment and
 create or restore the dedicated directory on the mounted volume. Configure

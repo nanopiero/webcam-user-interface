@@ -32,13 +32,11 @@ services:
       - sh
       - -ec
       - |
-        if [ "$$UI_REQUIRE_EXISTING_DB" = true ] &&
-           ! { test -f "$$PGDATA/PG_VERSION" &&
-               test "$$(cat "$$PGDATA/PG_VERSION")" = 16 &&
-               test -f "$$PGDATA/global/pg_control"; }; then
-          echo "Expected an existing PostgreSQL 16 database in PGDATA." >&2
+        if ! sh /run/check-postgres-storage.sh "$$PGDATA" "$$UI_REQUIRE_EXISTING_DB" check; then
+          echo "PostgreSQL storage failed validation. Check the directory, cluster version and ownership." >&2
           exit 1
         fi
+        test -n "$$(cat "$$POSTGRES_PASSWORD_FILE")"
         exec docker-entrypoint.sh postgres
     restart: unless-stopped
     environment:
@@ -49,8 +47,14 @@ services:
     volumes:
       - "${UI_DB_DATA_DIRECTORY:-/data/db_ui}:/var/lib/postgresql/data:${UI_DB_MOUNT_MODE:-Z}"
       - "${UI_POSTGRES_PASSWORD:-./.secrets/db_password}:/run/secrets/db_password:${UI_READ_MOUNT_MODE:-ro,z}"
+      - "${UI_POSTGRES_STORAGE_CHECK:-./deploy/check-postgres-storage.sh}:/run/check-postgres-storage.sh:${UI_READ_MOUNT_MODE:-ro,z}"
     healthcheck:
-      test: [CMD-SHELL, 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      test:
+        - CMD-SHELL
+        - >-
+          PGPASSWORD="$$(cat "$$POSTGRES_PASSWORD_FILE")"
+          psql -X -w -h "$$(hostname)" -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
+          -c 'SELECT 1' >/dev/null
       interval: 5s
       timeout: 3s
       retries: 20

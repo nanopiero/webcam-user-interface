@@ -101,7 +101,8 @@ def test_existing_cluster_preflight_failures(tmp_path, monkeypatch, code, reason
     version.write_text("invalid\n")
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=code))
     with pytest.raises(ValueError, match=reason):
-        deployment.prepare_database(["docker"], {}, tmp_path, expected=True, rootless=True)
+        deployment.prepare_database(["docker"], {}, tmp_path, ROOT / "deploy/check-postgres-storage.sh",
+                                    expected=True, rootless=True)
     assert version.read_text() == "invalid\n"
 
 
@@ -165,7 +166,16 @@ def test_compose_configuration(rootless, project_args, env_project, project, tmp
     postgres = services["postgres"]
     assert postgres["image"] == "postgres:16-bookworm"
     assert postgres["environment"]["UI_REQUIRE_EXISTING_DB"] == "false"
-    assert "exec docker-entrypoint.sh postgres" in postgres["command"][-1]
+    startup = postgres["command"][-1]
+    assert startup.index("/run/check-postgres-storage.sh") < startup.index("exec docker-entrypoint.sh postgres")
+    storage_check = next(volume for volume in postgres["volumes"]
+                         if volume["target"] == "/run/check-postgres-storage.sh")
+    assert storage_check["read_only"]
+    assert storage_check["source"] == str(tmp_path / (
+        f".secrets/rootless/{project}/POSTGRES_STORAGE_CHECK" if rootless
+        else "deploy/check-postgres-storage.sh"))
+    healthcheck = postgres["healthcheck"]["test"][-1]
+    assert "psql" in healthcheck and '"$$(hostname)"' in healthcheck
     assert postgres.get("user", "") == ("postgres" if rootless else "")
     assert postgres["volumes"][0]["bind"].get("selinux", "") == ("" if rootless else "Z")
     db_mount = next(volume for volume in api["volumes"] if volume["target"] == "/run/secrets/db_password")
@@ -180,30 +190,16 @@ def test_compose_configuration(rootless, project_args, env_project, project, tmp
     assert not any(volume["target"].endswith("session_secret") for volume in listener["volumes"])
 
 
-def test_postgres_runtime_guard_precedes_standard_entrypoint(tmp_path):
-    if shutil.which("docker") is None:
-        pytest.skip("Docker CLI is needed to render Compose configuration")
-    result = subprocess.run(["docker", "compose", "-f", str(ROOT / "compose.yaml"),
-                             "config", "--format", "json"],
-                            capture_output=True, text=True)
-    if result.returncode and "unknown command" in result.stderr:
-        pytest.skip("Compose plugin is needed to render Compose configuration")
-    assert result.returncode == 0, result.stderr
-    command = json.loads(result.stdout)["services"]["postgres"]["command"]
-    # Escape markers remain in the rendered CLI output for Compose interpolation.
-    command[-1] = command[-1].replace("$$", "$")
-    entrypoint = tmp_path / "docker-entrypoint.sh"
-    entrypoint.write_text("#!/bin/sh\ntest \"$1\" = postgres\n")
-    entrypoint.chmod(0o700)
-    data = tmp_path / "data"
-    data.mkdir()
-    env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "PGDATA": str(data), "UI_REQUIRE_EXISTING_DB": "true"}
-    assert subprocess.run(command, env=env, capture_output=True).returncode == 1
-    (data / "global").mkdir()
-    (data / "global/pg_control").touch()
-    version = data / "PG_VERSION"
-    version.write_text("15\n")
-    assert subprocess.run(command, env=env, capture_output=True).returncode == 1
-    assert version.read_text() == "15\n"
-    version.write_text("16\n")
-    assert subprocess.run(command, env=env, capture_output=True).returncode == 0
+@pytest.mark.parametrize("required", ["false", "true"])
+def test_postgres_storage_guard_rejects_incomplete_cluster(tmp_path, required):
+    check = ["sh", str(ROOT / "deploy/check-postgres-storage.sh"), str(tmp_path), required, "check"]
+    assert subprocess.run(check).returncode == (0 if required == "false" else 21)
+    (tmp_path / "global").mkdir()
+    control = tmp_path / "global/pg_control"
+    control.write_bytes(b"invalid")
+    version = tmp_path / "PG_VERSION"
+    for major in ("15", "16"):
+        version.write_text(major + "\n")
+        assert subprocess.run(check).returncode == 22
+        assert version.read_text() == major + "\n"
+        assert control.read_bytes() == b"invalid"
