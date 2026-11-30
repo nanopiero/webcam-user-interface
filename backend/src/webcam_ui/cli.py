@@ -16,19 +16,31 @@ from pathlib import Path
 import uvicorn
 from argon2 import PasswordHasher
 
+from webcam_ui.deployment import (
+    APP_ID,
+    allow_new_database_password,
+    database_directory,
+    docker_command,
+    prepare_database,
+    protect_build_context,
+    secret_sources,
+    stage_files,
+    validate_secrets,
+)
 from webcam_ui.settings import load_settings
 from webcam_ui.storage.database import Database
 
 
-def _write_secret(path: Path, value: str):
+def _write_secret(path: Path, value: str, *, replace: bool = False):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | (os.O_TRUNC if replace else os.O_EXCL), 0o600)
     with os.fdopen(fd, "w") as stream:
         stream.write(value + "\n")
     path.chmod(0o600)
 
 
-def initialize(root: Path, development: bool = False, preset: str = "france"):
+def initialize(root: Path, development: bool = False, preset: str = "france",
+               config: Path | None = None):
     """Do not overwrite existing settings or credentials on repeat runs."""
     examples = {"france": root / "config", "europe": root / "config/presets/europe"}
     if preset not in examples:
@@ -37,8 +49,10 @@ def initialize(root: Path, development: bool = False, preset: str = "france"):
     directory = root / ".secrets"
     directory.mkdir(exist_ok=True, mode=0o700)
     directory.chmod(0o700)
-    local = root / "config/backend.local.toml"
+    local = (config or root / "config/backend.local.toml").resolve()
+    protect_build_context(root, local)
     if not local.exists():
+        local.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         content = (template / "backend.example.toml").read_text()
         content = content.replace('client_id = "webcam-ui-observations"',
                                   f'client_id = "webcam-ui-{uuid.uuid4().hex[:16]}"')
@@ -50,17 +64,26 @@ def initialize(root: Path, development: bool = False, preset: str = "france"):
     frontend = root / "config/frontend.local.json"
     if not frontend.exists():
         shutil.copyfile(template / "frontend.example.json", frontend)
-    for name in ("db_password", "session_secret"):
-        if not (directory / name).exists():
-            _write_secret(directory / name, secrets.token_urlsafe(48))
-    if not (directory / "admin_password_hash").exists():
+    settings = load_settings(local, repository_root=root)
+    sources = secret_sources(settings)
+    for path in sources.values():
+        protect_build_context(root, path)
+    if not sources["DB_PASSWORD"].exists():
+        allow_new_database_password(settings)
+        _write_secret(sources["DB_PASSWORD"], secrets.token_urlsafe(48))
+    if not sources["SESSION_SECRET"].exists():
+        _write_secret(sources["SESSION_SECRET"], secrets.token_urlsafe(48))
+    if not sources["ADMIN_HASH"].exists():
         password = "1234" if development else secrets.token_urlsafe(24)
-        _write_secret(directory / "admin_password_hash", PasswordHasher().hash(password))
-        _write_secret(directory / "admin_initial_password", password)
-    if not (directory / "wind_api_key").exists():
-        _write_secret(directory / "wind_api_key", "")
-    for path in directory.iterdir():
-        if path.is_file() and not path.is_symlink():
+        initial = directory / "admin_initial_password"
+        if initial.exists():
+            raise ValueError("Restore the administrator hash or use set-admin-password.")
+        _write_secret(initial, password)
+        _write_secret(sources["ADMIN_HASH"], PasswordHasher().hash(password))
+    if not sources["WINDY_KEY"].exists():
+        _write_secret(sources["WINDY_KEY"], "")
+    for path in sources.values():
+        if path.is_file() and not path.is_symlink() and path.stat().st_uid == os.getuid():
             path.chmod(0o600)
     print("Local configuration and credentials initialized; existing values preserved.")
     print("Application admin username: admin. Initial password: .secrets/admin_initial_password")
@@ -68,25 +91,74 @@ def initialize(root: Path, development: bool = False, preset: str = "france"):
 
 
 def compose(root: Path, config: Path, arguments: list[str]) -> int:
-    settings = load_settings(config)
-    password = root / ".secrets/db_password"
-    if not password.is_file():
-        raise ValueError("run webcam-ui init as the application user first")
-    owner = password.stat()
-    if owner.st_uid == 0:
-        raise ValueError("initialize .secrets as the application user, not root")
+    root = root.resolve()
+    config = config.resolve()
+    settings = load_settings(config, repository_root=root)
+    rootless = settings.deployment.rootless
     env = dict(os.environ)
-    env.update(UI_DB_DATA_DIRECTORY=str(settings.database.host_data_directory),
-               UI_BACKEND_CONFIG=str(config.resolve()), UI_RUN_UID=str(owner.st_uid),
-               UI_RUN_GID=str(owner.st_gid), UI_DATABASE_NAME=settings.database.name,
-               UI_DATABASE_USER=settings.database.user, UI_API_PORT=str(settings.api.port))
-    settings.supplementary_webcams.host_directory.mkdir(parents=True, exist_ok=True)
-    env["UI_CATALOGUE_DIRECTORY"] = str(settings.supplementary_webcams.host_directory)
-    if arguments[:1] == ["--"]:
-        arguments = arguments[1:]
-    if not arguments:
-        arguments = ["ps"]
-    return subprocess.run(["docker", "compose", "--project-directory", str(root),
+    arguments = arguments[1:] if arguments[:1] == ["--"] else arguments
+    arguments = arguments or ["ps"]
+    positional = iter(arguments)
+    for action in positional:
+        if action in {"--ansi", "--env-file", "--file", "-f", "--parallel", "--profile",
+                      "--progress", "--project-directory", "--project-name", "-p"}:
+            next(positional, None)
+        elif not action.startswith("-"):
+            break
+    service_args = list(positional)
+    starts_services = (action in {"up", "create", "run", "start", "restart", "watch"}
+                       and "--dry-run" not in arguments)
+    services = {"postgres", "api", "listener"}.intersection(service_args)
+    api = not services or "api" in services
+    listener = not services or "listener" in services
+    directory = (database_directory(settings.database, rootless=rootless) if starts_services
+                 else settings.database.host_data_directory)
+    sources = secret_sources(settings)
+    frontend = root / "config/frontend.local.json"
+    catalogue = settings.supplementary_webcams.host_directory
+    for path in (config, frontend, directory, *sources.values()):
+        protect_build_context(root, path)
+    command = docker_command(settings, env)
+    stage = root / ".secrets/rootless"
+    if starts_services:
+        validate_secrets(sources, api=api, listener=listener)
+        if api and not frontend.is_file():
+            raise ValueError(f"Frontend configuration is missing: {frontend}")
+        prepare_database(command, env, directory, expected=settings.database.require_existing,
+                         rootless=rootless)
+        catalogue.mkdir(parents=True, exist_ok=True)
+        if rootless:
+            files = {"BACKEND_CONFIG": config, "DB_PASSWORD": sources["DB_PASSWORD"],
+                     "POSTGRES_PASSWORD": sources["DB_PASSWORD"]}
+            if api:
+                files["FRONTEND_CONFIG"] = frontend
+                for name in ("ADMIN_HASH", "SESSION_SECRET", "WINDY_KEY"):
+                    files[name] = sources[name] if sources[name].exists() else None
+            if listener:
+                files.update({name: sources[name] for name in ("MQTT_CREDENTIALS", "MQTT_CA")})
+            stage_files(command, env, stage, files)
+        elif api and not sources["WINDY_KEY"].exists():
+            _write_secret(sources["WINDY_KEY"], "")
+    uid, gid = APP_ID, APP_ID
+    if not rootless and sources["DB_PASSWORD"].is_file():
+        owner = sources["DB_PASSWORD"].stat()
+        if owner.st_uid == 0:
+            raise ValueError("Initialize secrets as the application user, not root.")
+        uid, gid = str(owner.st_uid), str(owner.st_gid)
+    env.update(UI_DB_DATA_DIRECTORY=str(directory), UI_RUN_UID=uid, UI_RUN_GID=gid,
+               UI_DATABASE_NAME=settings.database.name, UI_DATABASE_USER=settings.database.user,
+               UI_API_PORT=str(settings.api.port), UI_CATALOGUE_DIRECTORY=str(catalogue),
+               UI_POSTGRES_USER="postgres" if rootless else "",
+               UI_REQUIRE_EXISTING_DB=str(settings.database.require_existing).lower(),
+               UI_DB_MOUNT_MODE="rw" if rootless else "Z",
+               UI_READ_MOUNT_MODE="ro" if rootless else "ro,z",
+               UI_BACKEND_CONFIG=str(stage / "BACKEND_CONFIG" if rootless else config),
+               UI_FRONTEND_CONFIG=str(stage / "FRONTEND_CONFIG" if rootless else frontend),
+               UI_POSTGRES_PASSWORD=str(stage / "POSTGRES_PASSWORD" if rootless
+                                        else sources["DB_PASSWORD"]))
+    env.update({f"UI_{name}": str(stage / name if rootless else path)
+                for name, path in sources.items()})
+    return subprocess.run([*command, "compose", "--project-directory", str(root),
                            "-f", str(root / "compose.yaml"), *arguments], env=env).returncode
 
 
@@ -114,13 +186,17 @@ def main(argv=None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     try:
         if args.command == "init":
-            initialize(Path.cwd(), args.development, args.preset)
+            initialize(Path.cwd(), args.development, args.preset, args.config)
             return 0
         if args.command == "set-admin-password":
             password = getpass.getpass("New application admin password: ")
             if len(password) < 12 or password != getpass.getpass("Repeat password: "):
                 raise ValueError("passwords must match and contain at least 12 characters")
-            _write_secret(Path.cwd() / ".secrets/admin_password_hash", PasswordHasher().hash(password))
+            root = Path.cwd()
+            settings = load_settings(args.config, repository_root=root)
+            path = settings.auth.host_password_hash_file
+            protect_build_context(root, path)
+            _write_secret(path, PasswordHasher().hash(password), replace=True)
             print("Password hash updated. Restart the API to apply and invalidate existing sessions.")
             return 0
         if args.command == "compose":
@@ -132,7 +208,8 @@ def main(argv=None) -> int:
                 raise ValueError("probe duration must be 1–300 seconds and message limit 1–10000")
             result = probe(settings.mqtt, settings.filters, seconds=args.seconds,
                            maximum_messages=args.maximum_messages,
-                           credentials_file=args.credentials_file, ca_file=args.ca_file)
+                           credentials_file=args.credentials_file or (Path.cwd() / settings.mqtt.host_credentials_file),
+                           ca_file=args.ca_file or (Path.cwd() / settings.mqtt.host_ca_file))
             print(json.dumps(result.as_dict(), indent=2))
             return 0 if result.counts["snow"] + result.counts["visibility"] else 1
         if args.command == "serve":

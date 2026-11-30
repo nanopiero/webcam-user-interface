@@ -144,8 +144,8 @@ Changing the configured list also hides previously stored webcams with a known e
 from the map; their observations remain in the database.
 
 `database.host_data_directory` defaults to `/data/db_ui`. The Compose wrapper reads it directly
-from the backend file; there is no second storage setting to keep synchronized. The PostgreSQL
-image initializes and owns that dedicated host directory. Keep existing contents when rebuilding.
+from the backend file. See [Docker execution modes and storage](#docker-execution-modes-and-storage)
+for directory preparation and persistent volume checks.
 
 Runtime secret paths in the example refer to the read-only mounts in `compose.yaml`. Changing
 those paths also requires updating the corresponding mount targets. API and listener secret mounts
@@ -161,11 +161,9 @@ As `sandbox`, from the repository root:
 .venv/bin/webcam-ui compose logs --tail=100 listener api
 ```
 
-The wrapper reads the secret owner's UID/GID so the application runs unprivileged while still
-reading files with mode 600. Initialize and invoke the wrapper as the application user. Docker daemon permission is a
-separate host prerequisite; it does not change the API/listener container UID.
-No PostgreSQL or MQTT host port is published. The API's host port is bound to `127.0.0.1:8080`.
-Read-only bind mounts use shared SELinux labels; PostgreSQL's data mount uses a private label.
+Initialize and invoke the wrapper as the application user. The API and listener run unprivileged.
+Only the API port is published, on `127.0.0.1:8080`. See [host-side secret paths](#host-side-secret-paths)
+for file ownership and mounts.
 
 Migrations run under a lock at service startup. The API and listener are independently restartable.
 When upgrading an existing database with qualification columns, fill old visibility observations
@@ -255,3 +253,122 @@ copying an actively changing data directory as if it were ordinary files.
 
 Tests use synthetic observations and disposable PostgreSQL schemas. They do not seed the live
 database with demonstration webcams. Live observations and test fixtures remain separate.
+
+## Docker execution modes and storage
+
+The same `webcam-ui init`, `webcam-ui compose` commands and `compose.yaml` work
+with conventional or rootless Docker. Conventional installations can retain their
+TOML and existing Docker endpoint selection. On a provisioned EWC rootless host,
+verify the existing user service and context before enabling them in the local
+backend TOML:
+
+```bash
+systemctl --user is-active docker
+docker context ls
+docker --context rootless info --format '{{json .SecurityOptions}}'
+```
+
+The selected daemon should report `name=rootless`.
+
+```toml
+[deployment]
+rootless = true
+docker_context = "rootless"
+```
+
+`deployment.rootless` defaults to `false`. In rootless mode the wrapper selects
+`deployment.docker_context` (default `"rootless"`) explicitly, clears
+`DOCKER_HOST` and `DOCKER_CONTEXT` for that invocation, and checks the daemon's
+security options. Conventional mode honors normal Docker endpoint selection and
+requires a conventional daemon. Run the wrapper as the user who owns the rootless
+daemon. The context should point to the local rootless engine.
+
+For a new rootless deployment, the administrator prepares a dedicated, empty,
+searchable filesystem location on which the rootless engine can change identity.
+For the standard EWC account and path:
+
+```bash
+sudo install -d -m 0700 -o sandbox -g sandbox -- /data/db_ui
+```
+
+Use the actual deployment account and group on other hosts. Run this preparation
+only for new storage. Rootless Docker maps the invoking host user to namespace
+UID 0 and maps container service users into the subordinate ranges. The wrapper
+resolves the PostgreSQL image's account inside that namespace and assigns it
+ownership of the empty directory itself. The standard PostgreSQL entrypoint
+initializes it while running as `postgres`. Existing clusters must already be
+compatible with the selected daemon and are checked for PostgreSQL major version
+16. A nonempty directory without a complete cluster is refused.
+
+`database.host_data_directory` defaults to `"/data/db_ui"`. Relative database
+paths resolve against the backend TOML directory. `database.require_existing`
+defaults to `false`. After initializing production storage, set it to `true`
+to refuse accidental creation of a replacement cluster, including on an automatic
+container restart. The check runs before the image’s standard entrypoint. Initialization refuses
+to generate a replacement database password when existing storage is detected.
+
+When the administrator provisions a persistent volume, stop the deployment and
+create or restore the dedicated directory on the mounted volume. Configure
+`database.required_mount_point = "/data"` under `[database]` once that volume
+is required. The option is unset by default. Relative mount-point paths resolve
+against the backend TOML directory. The wrapper verifies the path is
+actually mounted and contains the data directory before starting services.
+Arrange for the volume to mount before the Docker daemon automatically restarts
+containers after reboot. Use a dedicated subdirectory of the volume for PostgreSQL. Moving a cluster
+between Docker modes and converting existing ownership are deferred operator tasks.
+
+Use PostgreSQL-consistent backups, such as a logical `pg_dump` plus the required
+role information or an offline physical backup. Retain the configuration and
+original source secrets in access-controlled backups. Restore into separately
+prepared storage, verify the data and credentials there, then make it the
+configured data directory. Regenerate rootless staging through the wrapper.
+
+Conventional Docker retains shared `z` labels on read-only inputs and private
+`Z` labeling on database data. Rootless mode omits relabel flags and uses the
+host's existing filesystem labels. Rootless SELinux enforcing-mode operation
+requires administrator verification of the data and staging file contexts.
+The EWC deployment was tested with SELinux permissive.
+
+## Host-side secret paths
+
+| TOML setting | Default host path | Fixed container mount target |
+| --- | --- | --- |
+| `database.host_password_file` | `.secrets/db_password` | `/run/secrets/db_password` |
+| `auth.host_password_hash_file` | `.secrets/admin_password_hash` | `/run/secrets/admin_password_hash` |
+| `auth.host_session_secret_file` | `.secrets/session_secret` | `/run/secrets/session_secret` |
+| `mqtt.host_credentials_file` | `.secrets/mosquitto_sub` | `/run/secrets/mqtt_credentials` |
+| `mqtt.host_ca_file` | `.secrets/esoh-ca.crt` | `/run/secrets/esoh-ca.crt` |
+| `providers.host_windy_api_key_file` | `.secrets/wind_api_key` | `/run/secrets/windy_api_key` |
+
+Relative host secret paths resolve from the repository root, even with an external
+backend TOML. Absolute host paths are used directly. Keep custom local inputs and
+data outside the checkout or under ignored `.secrets/` or `var/` directories.
+Keep source secrets private, normally mode `0600`. Initialization uses these paths
+for generated secrets and preserves existing values.
+
+Conventional Docker uses the database password file owner's UID/GID for the API
+and listener. Keep each service's inputs readable by that identity. In rootless
+mode the wrapper copies inputs into private `.secrets/rootless/` staging and
+assigns ownership inside the daemon's namespace. API/listener run as UID/GID
+10001 with read-only bind mounts. The database receives a separately staged copy
+of its password readable by the image's PostgreSQL account. Start or restart
+services through the wrapper to refresh staging after local edits and rotations.
+The optional Windy key may be empty or absent. Confirm simultaneous MQTT sessions
+are permitted for shared credentials and that the Europe client ID is unique
+before starting the listener alongside the live deployment.
+
+## Conventional Docker regression check before merge
+
+On the former VM, record the current service health and observation counts and
+take a PostgreSQL-consistent backup. Retain the existing backend and frontend
+TOML/JSON, database directory and secrets. Confirm the wrapper still selects the
+conventional daemon and renders the existing data mount, shared read-only labels
+and loopback API binding with `webcam-ui compose config`.
+
+During the approved deployment window, use the usual
+`webcam-ui compose up -d --build` command. Check `webcam-ui compose ps`,
+`/health/ready`, and `/api/status`. Confirm existing history remains visible,
+the listener receives new observations under the original client ID, and the
+existing HTTPS gateway still serves the UI. If a check fails, restore the former
+application revision with the same local configuration and storage. Make any
+database restore separately using the validated backup procedure.

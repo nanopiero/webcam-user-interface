@@ -27,14 +27,28 @@ x-backend: &backend
 services:
   postgres:
     image: postgres:16-bookworm
+    user: "${UI_POSTGRES_USER:-}"
+    command:
+      - sh
+      - -ec
+      - |
+        if [ "$$UI_REQUIRE_EXISTING_DB" = true ] &&
+           ! { test -f "$$PGDATA/PG_VERSION" &&
+               test "$$(cat "$$PGDATA/PG_VERSION")" = 16 &&
+               test -f "$$PGDATA/global/pg_control"; }; then
+          echo "Expected an existing PostgreSQL 16 database in PGDATA." >&2
+          exit 1
+        fi
+        exec docker-entrypoint.sh postgres
     restart: unless-stopped
     environment:
       POSTGRES_DB: "${UI_DATABASE_NAME:-webcam_ui}"
       POSTGRES_USER: "${UI_DATABASE_USER:-webcam_ui}"
       POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+      UI_REQUIRE_EXISTING_DB: "${UI_REQUIRE_EXISTING_DB:-false}"
     volumes:
-      - "${UI_DB_DATA_DIRECTORY:-/data/db_ui}:/var/lib/postgresql/data:Z"
-      - ./.secrets/db_password:/run/secrets/db_password:ro,z
+      - "${UI_DB_DATA_DIRECTORY:-/data/db_ui}:/var/lib/postgresql/data:${UI_DB_MOUNT_MODE:-Z}"
+      - "${UI_POSTGRES_PASSWORD:-./.secrets/db_password}:/run/secrets/db_password:${UI_READ_MOUNT_MODE:-ro,z}"
     healthcheck:
       test: [CMD-SHELL, 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
       interval: 5s
@@ -55,13 +69,13 @@ services:
     ports:
       - "127.0.0.1:8080:${UI_API_PORT:-8080}"
     volumes:
-      - "${UI_BACKEND_CONFIG:-./config/backend.local.toml}:/app/config/backend.toml:ro,z"
-      - ./config/frontend.local.json:/app/config/frontend.json:ro,z
-      - "${UI_CATALOGUE_DIRECTORY:-./var/catalogue}:/app/catalogue:ro,z"
-      - ./.secrets/db_password:/run/secrets/db_password:ro,z
-      - ./.secrets/admin_password_hash:/run/secrets/admin_password_hash:ro,z
-      - ./.secrets/session_secret:/run/secrets/session_secret:ro,z
-      - ./.secrets/wind_api_key:/run/secrets/windy_api_key:ro,z
+      - "${UI_BACKEND_CONFIG:-./config/backend.local.toml}:/app/config/backend.toml:${UI_READ_MOUNT_MODE:-ro,z}"
+      - "${UI_FRONTEND_CONFIG:-./config/frontend.local.json}:/app/config/frontend.json:${UI_READ_MOUNT_MODE:-ro,z}"
+      - "${UI_CATALOGUE_DIRECTORY:-./var/catalogue}:/app/catalogue:${UI_READ_MOUNT_MODE:-ro,z}"
+      - "${UI_DB_PASSWORD:-./.secrets/db_password}:/run/secrets/db_password:${UI_READ_MOUNT_MODE:-ro,z}"
+      - "${UI_ADMIN_HASH:-./.secrets/admin_password_hash}:/run/secrets/admin_password_hash:${UI_READ_MOUNT_MODE:-ro,z}"
+      - "${UI_SESSION_SECRET:-./.secrets/session_secret}:/run/secrets/session_secret:${UI_READ_MOUNT_MODE:-ro,z}"
+      - "${UI_WINDY_KEY:-./.secrets/wind_api_key}:/run/secrets/windy_api_key:${UI_READ_MOUNT_MODE:-ro,z}"
     healthcheck:
       test: [CMD, python, -m, webcam_ui.cli, health-api]
       interval: 15s
@@ -73,10 +87,10 @@ services:
     <<: *backend
     command: [listen]
     volumes:
-      - "${UI_BACKEND_CONFIG:-./config/backend.local.toml}:/app/config/backend.toml:ro,z"
-      - ./.secrets/db_password:/run/secrets/db_password:ro,z
-      - ./.secrets/mosquitto_sub:/run/secrets/mqtt_credentials:ro,z
-      - ./.secrets/esoh-ca.crt:/run/secrets/esoh-ca.crt:ro,z
+      - "${UI_BACKEND_CONFIG:-./config/backend.local.toml}:/app/config/backend.toml:${UI_READ_MOUNT_MODE:-ro,z}"
+      - "${UI_DB_PASSWORD:-./.secrets/db_password}:/run/secrets/db_password:${UI_READ_MOUNT_MODE:-ro,z}"
+      - "${UI_MQTT_CREDENTIALS:-./.secrets/mosquitto_sub}:/run/secrets/mqtt_credentials:${UI_READ_MOUNT_MODE:-ro,z}"
+      - "${UI_MQTT_CA:-./.secrets/esoh-ca.crt}:/run/secrets/esoh-ca.crt:${UI_READ_MOUNT_MODE:-ro,z}"
     healthcheck:
       test: [CMD, python, -m, webcam_ui.cli, health-listener]
       interval: 30s

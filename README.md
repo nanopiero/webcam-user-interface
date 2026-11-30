@@ -73,8 +73,12 @@ topic(s). The supplied `.secrets/mosquitto_sub` file is read as credential data,
 Keep the CA in `.secrets/esoh-ca.crt` and the optional Windy key in `.secrets/wind_api_key`.
 Initialization generates independent database and administrator credentials without printing them.
 
-The application user (`sandbox`) starts the application after an administrator has configured
-Docker access for that account:
+The same command and `compose.yaml` support conventional and rootless Docker.
+Conventional deployments can keep their existing configuration. On a provisioned
+rootless host, set `rootless = true` and `docker_context = "rootless"`
+under `[deployment]` and have the administrator prepare `/data/db_ui` as documented
+in [backend deployment and operation](docs/backend-operations.md#docker-execution-modes-and-storage).
+Then start as the application user:
 
 ```bash
 .venv/bin/webcam-ui compose up -d --build

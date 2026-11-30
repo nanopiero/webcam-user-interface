@@ -1,13 +1,22 @@
 # Initialize a new Europe deployment with `webcam-ui init --preset europe`.
 # Keep real infrastructure details in backend.local.toml. See this preset’s README.
 # Secret paths refer to read-only container mounts, not secret values.
+[deployment]
+rootless = false
+# Context is used only when rootless = true.
+docker_context = "rootless"
+
 [database]
 host = "postgres"
 port = 5432
 name = "webcam_ui"
 user = "webcam_ui"
 password_file = "/run/secrets/db_password"
+host_password_file = ".secrets/db_password"
 host_data_directory = "/data/db_ui"
+require_existing = false
+# Optional safety check when /data is backed by a mounted volume.
+# required_mount_point = "/data"
 pool_size = 5
 connect_timeout_seconds = 5
 statement_timeout_seconds = 15
@@ -20,6 +29,8 @@ client_id = "webcam-ui-observations"
 qos = 1
 ca_file = "/run/secrets/esoh-ca.crt"
 credentials_file = "/run/secrets/mqtt_credentials"
+host_credentials_file = ".secrets/mosquitto_sub"
+host_ca_file = ".secrets/esoh-ca.crt"
 keepalive_seconds = 60
 maximum_payload_bytes = 1048576
 reconnect_min_seconds = 2
@@ -47,12 +58,15 @@ north = 82.0
 username = "admin"
 password_hash_file = "/run/secrets/admin_password_hash"
 session_secret_file = "/run/secrets/session_secret"
+host_password_hash_file = ".secrets/admin_password_hash"
+host_session_secret_file = ".secrets/session_secret"
 session_seconds = 28800
 allow_development_credentials = false
 login_attempts_per_minute = 10
 
 [providers]
 windy_api_key_file = "/run/secrets/windy_api_key"
+host_windy_api_key_file = ".secrets/wind_api_key"
 current_images_enabled = true
 cache_seconds = 240
 maximum_cached_cameras = 1024

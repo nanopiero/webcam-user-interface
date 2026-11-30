@@ -87,6 +87,8 @@ def test_init_is_idempotent_preserves_existing_broker_key_and_generates_strong_c
     (tmp_path / "config").mkdir()
     for name in ("backend.example.toml", "frontend.example.json"):
         shutil.copyfile(root / "config" / name, tmp_path / "config" / name)
+    example = tmp_path / "config/backend.example.toml"
+    example.write_text(example.read_text().replace('"/data/db_ui"', '"../var/test-db"'))
     secrets = tmp_path / ".secrets"
     secrets.mkdir()
     (secrets / "mosquitto_sub").write_text("-u example -P example-password")
@@ -109,6 +111,8 @@ def test_init_can_select_europe_without_overwriting_settings_or_credentials(tmp_
 
     root = Path(__file__).parents[2]
     shutil.copytree(root / "config/presets/europe", tmp_path / "config/presets/europe")
+    example = tmp_path / "config/presets/europe/backend.example.toml"
+    example.write_text(example.read_text().replace('"/data/db_ui"', '"../var/test-db"'))
     initialize(tmp_path, preset="europe")
     backend = tmp_path / "config/backend.local.toml"
     frontend = tmp_path / "config/frontend.local.json"
