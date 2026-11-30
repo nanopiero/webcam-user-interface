@@ -18,6 +18,14 @@ maximum_rows = 50000
 `host_directory` is mounted read-only at `/app/catalogue` by the Compose wrapper. `csv_file`
 is the path inside that container. Mounting the directory lets an exporter atomically replace
 the CSV without leaving the API bound to an old file. File changes are detected automatically.
+When rootless Docker is enabled, the wrapper uses `setfacl` to grant the mapped
+API UID access to the catalogue directory and CSV. The read-only mount still
+points to the source directory, so updates remain visible. Its default ACL
+covers files created normally under `umask 077`. A file explicitly created
+with mode `0600` or moved in from elsewhere may need its ACL reapplied with
+`webcam-ui compose restart api`. Use a catalogue directory on an ACL-capable
+filesystem and run the wrapper as its owner.
+
 The backend does not expose filesystem paths or serve the CSV directory as static files.
 
 The exporter is intentionally maintained **outside the application repository**, alongside its
@@ -69,7 +77,7 @@ the shared backend configuration:
 .venv/bin/webcam-ui compose up -d --build --wait
 ```
 
-Later CSV replacements need only the frontend's normal refresh. Read-only catalogue endpoints are
+Readable CSV replacements appear on the frontend's next refresh. Read-only catalogue endpoints are
 `GET /api/supplementary-webcams` (optionally `?bbox=west,south,east,north`) and
 `GET /api/supplementary-webcams/{id}`. Unknown/malformed/missing files produce a catalogue-specific
 error; the main observation map remains independent. Unit/integration tests cover the 250 m

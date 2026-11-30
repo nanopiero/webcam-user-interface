@@ -123,8 +123,13 @@ def test_missing_and_invalid_required_credentials(tmp_path):
         deployment.validate_secrets(sources, api=False, listener=False)
 
 
-@pytest.mark.parametrize("rootless", [False, True])
-def test_compose_configuration(rootless, tmp_path, monkeypatch):
+@pytest.mark.parametrize("rootless,project_args,env_project,project", [
+    (False, [], None, "webcam-ui"),
+    (True, [], None, "webcam-ui"),
+    (True, [], "from-env", "from-env"),
+    (True, ["-p", "explicit"], "from-env", "explicit"),
+])
+def test_compose_configuration(rootless, project_args, env_project, project, tmp_path, monkeypatch):
     if shutil.which("docker") is None:
         pytest.skip("Docker CLI is needed to render Compose configuration")
     probe = subprocess.run(["docker", "compose", "version"], capture_output=True)
@@ -135,6 +140,9 @@ def test_compose_configuration(rootless, tmp_path, monkeypatch):
     config = tmp_path / "config/backend.local.toml"
     config.write_text(f'[deployment]\nrootless = {str(rootless).lower()}\n'
                       '[database]\nhost_password_file = ".secrets/custom/password"\n')
+    monkeypatch.delenv("COMPOSE_PROJECT_NAME", raising=False)
+    if env_project:
+        monkeypatch.setenv("COMPOSE_PROJECT_NAME", env_project)
     run = subprocess.run
     rendered = {}
 
@@ -143,13 +151,14 @@ def test_compose_configuration(rootless, tmp_path, monkeypatch):
             return SimpleNamespace(returncode=0, stdout='["name=rootless"]' if rootless else "[]")
         # Rendering requires the CLI only. Endpoint selection is checked separately.
         command = [command[0], *command[3:]] if rootless else command
-        result = run(command, capture_output=True, text=True, **kwargs)
+        result = run(command, **(kwargs | {"capture_output": True, "text": True}))
         assert result.returncode == 0, result.stderr
         rendered.update(json.loads(result.stdout))
         return result
 
     monkeypatch.setattr(subprocess, "run", capture)
-    assert compose(tmp_path, config, ["config", "--format", "json"]) == 0
+    assert compose(tmp_path, config, [*project_args, "config", "--format", "json"]) == 0
+    assert rendered["name"] == project
     services = rendered["services"]
     api = services["api"]
     listener = services["listener"]
@@ -161,7 +170,7 @@ def test_compose_configuration(rootless, tmp_path, monkeypatch):
     assert postgres["volumes"][0]["bind"].get("selinux", "") == ("" if rootless else "Z")
     db_mount = next(volume for volume in api["volumes"] if volume["target"] == "/run/secrets/db_password")
     assert db_mount["read_only"]
-    assert db_mount["source"] == str(tmp_path / (".secrets/rootless/DB_PASSWORD" if rootless
+    assert db_mount["source"] == str(tmp_path / (f".secrets/rootless/{project}/DB_PASSWORD" if rootless
                                               else ".secrets/custom/password"))
     assert db_mount["bind"].get("selinux", "") == ("" if rootless else "z")
     assert api["user"] == f"{deployment.APP_ID}:{deployment.APP_ID}"

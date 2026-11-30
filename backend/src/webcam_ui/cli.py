@@ -18,7 +18,9 @@ from argon2 import PasswordHasher
 
 from webcam_ui.deployment import (
     APP_ID,
+    allow_catalogue_access,
     allow_new_database_password,
+    compose_project,
     database_directory,
     docker_command,
     prepare_database,
@@ -98,14 +100,17 @@ def compose(root: Path, config: Path, arguments: list[str]) -> int:
     env = dict(os.environ)
     arguments = arguments[1:] if arguments[:1] == ["--"] else arguments
     arguments = arguments or ["ps"]
-    positional = iter(arguments)
-    for action in positional:
-        if action in {"--ansi", "--env-file", "--file", "-f", "--parallel", "--profile",
-                      "--progress", "--project-directory", "--project-name", "-p"}:
-            next(positional, None)
-        elif not action.startswith("-"):
+    position = 0
+    while position < len(arguments):
+        option = arguments[position]
+        if not option.startswith("-"):
             break
-    service_args = list(positional)
+        position += 1
+        if option in {"--ansi", "--env-file", "--file", "-f", "--parallel", "--profile",
+                      "--progress", "--project-directory", "--project-name", "-p"}:
+            position += 1
+    action = arguments[position] if position < len(arguments) else ""
+    service_args = arguments[position + 1:]
     starts_services = (action in {"up", "create", "run", "start", "restart", "watch"}
                        and "--dry-run" not in arguments)
     services = {"postgres", "api", "listener"}.intersection(service_args)
@@ -119,7 +124,11 @@ def compose(root: Path, config: Path, arguments: list[str]) -> int:
     for path in (config, frontend, directory, *sources.values()):
         protect_build_context(root, path)
     command = docker_command(settings, env)
+    compose_command = [*command, "compose", "--project-directory", str(root),
+                       "-f", str(root / "compose.yaml"), *arguments[:position]]
     stage = root / ".secrets/rootless"
+    if rootless:
+        stage /= compose_project(compose_command, env)
     if starts_services:
         validate_secrets(sources, api=api, listener=listener)
         if api and not frontend.is_file():
@@ -137,6 +146,9 @@ def compose(root: Path, config: Path, arguments: list[str]) -> int:
             if listener:
                 files.update({name: sources[name] for name in ("MQTT_CREDENTIALS", "MQTT_CA")})
             stage_files(command, env, stage, files)
+            if api and settings.supplementary_webcams.enabled:
+                mapped_uid = (stage / "FRONTEND_CONFIG").stat().st_uid
+                allow_catalogue_access(catalogue, settings.supplementary_webcams.csv_file, mapped_uid)
         elif api and not sources["WINDY_KEY"].exists():
             _write_secret(sources["WINDY_KEY"], "")
     uid, gid = APP_ID, APP_ID
@@ -158,8 +170,7 @@ def compose(root: Path, config: Path, arguments: list[str]) -> int:
                                         else sources["DB_PASSWORD"]))
     env.update({f"UI_{name}": str(stage / name if rootless else path)
                 for name, path in sources.items()})
-    return subprocess.run([*command, "compose", "--project-directory", str(root),
-                           "-f", str(root / "compose.yaml"), *arguments], env=env).returncode
+    return subprocess.run([*compose_command, *arguments[position:]], env=env).returncode
 
 
 def main(argv=None) -> int:
@@ -206,10 +217,16 @@ def main(argv=None) -> int:
             from webcam_ui.ingestion.probe import probe
             if not 1 <= args.seconds <= 300 or not 1 <= args.maximum_messages <= 10000:
                 raise ValueError("probe duration must be 1–300 seconds and message limit 1–10000")
-            result = probe(settings.mqtt, settings.filters, seconds=args.seconds,
+            mqtt = settings.mqtt
+            credentials = args.credentials_file
+            ca = args.ca_file
+            if credentials is None and "host_credentials_file" in mqtt.model_fields_set:
+                credentials = Path.cwd() / mqtt.host_credentials_file
+            if ca is None and "host_ca_file" in mqtt.model_fields_set:
+                ca = Path.cwd() / mqtt.host_ca_file
+            result = probe(mqtt, settings.filters, seconds=args.seconds,
                            maximum_messages=args.maximum_messages,
-                           credentials_file=args.credentials_file or (Path.cwd() / settings.mqtt.host_credentials_file),
-                           ca_file=args.ca_file or (Path.cwd() / settings.mqtt.host_ca_file))
+                           credentials_file=credentials, ca_file=ca)
             print(json.dumps(result.as_dict(), indent=2))
             return 0 if result.counts["snow"] + result.counts["visibility"] else 1
         if args.command == "serve":

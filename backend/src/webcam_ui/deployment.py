@@ -5,6 +5,7 @@ import fcntl
 import io
 import json
 import os
+import re
 import shlex
 import ssl
 import stat
@@ -37,6 +38,38 @@ def docker_command(settings: BackendSettings, env: dict[str, str]) -> list[str]:
     if rootless != settings.deployment.rootless:
         raise ValueError("Selected Docker daemon does not match deployment.rootless.")
     return command
+
+
+def compose_project(command: list[str], env: dict[str, str]) -> str:
+    """Ask Compose to resolve flag, environment, dotenv, and file precedence."""
+    result = subprocess.run([*command, "config", "--format", "json"],
+                            env=env, capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError("Could not resolve the Compose project name.")
+    name = json.loads(result.stdout).get("name", "")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name):
+        raise ValueError("Invalid Compose project name.")
+    return name
+
+
+def allow_catalogue_access(directory: Path, csv_file: Path, uid: int) -> None:
+    """Grant the mapped API user read access without making the CSV public."""
+    mount = Path("/app/catalogue")
+    if not csv_file.is_relative_to(mount):
+        return
+    source = (directory / csv_file.relative_to(mount)).resolve()
+    directory = directory.resolve()
+    if not source.is_relative_to(directory):
+        raise ValueError("The supplementary CSV must resolve within its catalogue directory.")
+    parents = [parent for parent in source.parents if parent.is_relative_to(directory)
+               and parent.is_dir()]
+    try:
+        # Default ACLs cover ordinary new files even under umask 077.
+        subprocess.run(["setfacl", "-m", f"u:{uid}:rx,d:u:{uid}:rx", *parents], check=True)
+        if source.is_file():
+            subprocess.run(["setfacl", "-m", f"u:{uid}:r", source], check=True)
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        raise ValueError("Rootless catalogue access requires setfacl and an ACL-capable, writable source directory.") from None
 
 
 def database_preparation(directory: Path) -> str:
@@ -212,12 +245,12 @@ for source in "$temp"/*; do
         owner="$1:$1"
     fi
     target="/stage/$name"
-    touch "$target"
-    chmod 0600 "$target"
-    if ! cmp -s "$source" "$target"; then
-        cat "$source" > "$target"
+    chmod 0600 "$source"
+    chown "$owner" "$source"
+    if ! cmp -s "$source" "$target" ||
+       [ "$(stat -c '%u:%g:%a' "$target")" != "$owner:600" ]; then
+        mv -fT -- "$source" "$target"
     fi
-    chown "$owner" "$target"
 done
 """
 

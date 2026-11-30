@@ -246,7 +246,11 @@ password file is historical after a change; use the new password thereafter.
 .venv/bin/webcam-ui compose up -d --build
 ```
 
-Both commands preserve `/data/db_ui`. PostgreSQL storage is a host bind mount rather than a
+Both commands preserve `/data/db_ui`. Changes to database locations, bind mounts,
+or Compose environment variables require container recreation. Use
+`webcam-ui compose up -d` to apply the updated Compose configuration, adding
+`--force-recreate` if needed. A simple `compose restart` reuses the container's
+existing mounts and environment. PostgreSQL storage is a host bind mount rather than a
 container layer. There is no automatic history cleanup. Apply host backup and disk-capacity
 management to that directory; stop or use a PostgreSQL-consistent backup procedure rather than
 copying an actively changing data directory as if it were ordinary files.
@@ -344,12 +348,19 @@ Relative host secret paths resolve from the repository root, even with an extern
 backend TOML. Absolute host paths are used directly. Keep custom local inputs and
 data outside the checkout or under ignored `.secrets/` or `var/` directories.
 Keep source secrets private, normally mode `0600`. Initialization uses these paths
-for generated secrets and preserves existing values.
+for generated secrets and preserves existing values. For `webcam-ui probe`,
+explicit `--credentials-file` and `--ca-file` options take precedence. When
+omitted, the probe uses the corresponding host path if configured, and otherwise
+uses the legacy `mqtt.credentials_file` or `mqtt.ca_file` setting.
 
 Conventional Docker uses the database password file owner's UID/GID for the API
 and listener. Keep each service's inputs readable by that identity. In rootless
-mode the wrapper copies inputs into private `.secrets/rootless/` staging and
-assigns ownership inside the daemon's namespace. API/listener run as UID/GID
+mode the wrapper stages inputs under `.secrets/rootless/<compose-project>/` and
+assigns ownership inside the daemon's namespace. Changed files are installed
+atomically. Running containers keep their current file mounts until restarted
+or recreated. When upgrading from an earlier release with unscoped staging,
+use `webcam-ui compose up -d --build` once to recreate containers with the
+project-specific mount sources. API/listener run as UID/GID
 10001 with read-only bind mounts. The database receives a separately staged copy
 of its password readable by the image's PostgreSQL account. Start or restart
 services through the wrapper to refresh staging after local edits and rotations.
