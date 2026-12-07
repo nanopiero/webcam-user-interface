@@ -70,7 +70,10 @@ def map_data(request: Request, parameter: Parameter = "snow", at: str | None = N
     if not empty_bounds(bounds):
         rows = request.app.state.queries.map_rows(parameter, at_time, settings.maximum_map_cameras,
                                                 bounds, altitude_band,
-                                                selected_countries, include_unknown_country, qualified_only)
+                                                selected_countries, include_unknown_country, qualified_only,
+                                                candidate_since=(
+                                                    at_time - timedelta(minutes=freshness.max_age_minutes)
+                                                    if omit_white else None))
         if len(rows) > settings.maximum_map_cameras:
             raise HTTPException(413, "map contains too many cameras; request a smaller bbox")
     payload = build_map(rows, parameter, at_time, freshness, qualified_only,

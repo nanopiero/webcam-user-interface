@@ -131,6 +131,7 @@ class APISettings(SettingsModel):
     port: int = Field(default=8080, ge=1024, le=65535)
     frontend_config_file: Path = Path("/app/config/frontend.json")
     frontend_dist_directory: Path = Path("/app/frontend/dist")
+    live_map_cache: bool | None = None
     maximum_map_cameras: int = Field(default=50000, ge=1, le=100000)
     maximum_history_points: int = Field(default=10000, ge=10, le=100000)
     maximum_history_days: int = Field(default=366, ge=1, le=366)

@@ -115,6 +115,15 @@ countries together. The Netherlands is not in the France configuration. Neighbou
 first selection, subsequent hide/show changes reuse cached data, and manual/automatic refresh requests
 every currently selected country. Altitude and other display filters remain selected during refresh.
 
+Set `api.live_map_cache = true` to enable compact live map snapshots for a
+deployment. Snapshots use the deployment bounding box and ROI countries.
+When the option is unset, the Europe ROI enables snapshots by default.
+Historical requests and custom map scopes run on demand. For on-demand views
+that hide white markers, the query uses the selected parameter's freshness
+window to skip sites without recent observations. It retains all cameras at
+eligible sites so mixed markers preserve their position and classification.
+
+
 The geographic rectangle is enabled by default and applies both to incoming observations and to map
 reads of previously stored cameras, including supplementary catalogue points. An API `bbox` can narrow
 the deployment rectangle but cannot widen it. Old observations outside the rectangle remain stored.

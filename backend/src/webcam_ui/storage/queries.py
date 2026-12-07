@@ -12,7 +12,8 @@ class Queries:
     def map_rows(self, parameter: str, at: datetime, limit: int,
                  bbox: tuple[float, float, float, float] | None = None,
                  altitude_band: str = "all", allowed_countries: list[str] | None = None,
-                 include_unknown_country: bool = True, qualified_only: bool = False) -> list[dict]:
+                 include_unknown_country: bool = True, qualified_only: bool = False,
+                 *, candidate_since: datetime | None = None) -> list[dict]:
         coordinates = ""
         values = [qualified_only and parameter == "snow", parameter, at]
         if bbox:
@@ -28,6 +29,23 @@ class Queries:
                      OR COALESCE(latest.country, p.country) = ANY(%s))
             """
             values.extend([include_unknown_country, allowed_countries])
+        candidate_filter = ""
+        if candidate_since is not None:
+            # Keep every sibling of a potentially visible marker. Even white
+            # cameras contribute to a mixed site's position and classification.
+            candidate_filter = """
+                AND ((d.naming_authority, d.platform) IN (
+                    SELECT DISTINCT site.naming_authority, site.platform
+                    FROM output recent
+                    JOIN observation_stream stream USING (observation_stream_id)
+                    JOIN processing_stream camera USING (processing_stream_id)
+                    JOIN derived_stream site USING (derived_stream_id)
+                    WHERE stream.parameter = %s
+                      AND recent.download_timestamp > %s AND recent.download_timestamp <= %s
+                ) OR EXISTS (SELECT 1 FROM processing_stream LIMIT 1 OFFSET %s))
+            """
+            # Keep the original camera-limit behavior if pruning could hide a cap violation.
+            values.extend([parameter, candidate_since, at, limit])
         values.append(limit + 1)
         altitude_filter = {
             "low": "AND COALESCE(latest.altitude, p.altitude) < 500",
@@ -73,6 +91,7 @@ class Queries:
                 {coordinates}
                 {altitude_filter}
                 {country_filter}
+                {candidate_filter}
                 ORDER BY p.processing_stream_id LIMIT %s
             """, values).fetchall()
 

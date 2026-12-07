@@ -72,6 +72,9 @@ maximum_cached_cameras = 1024
 request_timeout_seconds = 10
 
 [api]
+# Set true for live map snapshots scoped to the deployment ROI.
+# When unset, snapshots are enabled for the Europe ROI.
+# live_map_cache = true
 host = "0.0.0.0"
 port = 8080
 frontend_config_file = "/app/config/frontend.json"

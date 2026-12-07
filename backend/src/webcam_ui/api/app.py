@@ -31,7 +31,10 @@ def create_app(settings: BackendSettings, *, database: Database | None = None,
     skaping = skaping or SkapingImages(settings.providers)
 
     queries = Queries(database)
-    live_map = LiveMapCache(settings, queries) if settings.roi.name.casefold() == "europe" else None
+    cache_enabled = settings.api.live_map_cache
+    if cache_enabled is None:
+        cache_enabled = settings.roi.name.casefold() == "europe"
+    live_map = LiveMapCache(settings, queries) if cache_enabled else None
 
     @asynccontextmanager
     async def lifespan(app):

@@ -1,4 +1,4 @@
-"""Bounded, shared snapshots for the European live map."""
+"""Bounded, shared snapshots for the configured live map."""
 
 import hashlib
 import logging

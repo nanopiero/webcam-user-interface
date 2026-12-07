@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 from datetime import datetime, timedelta
 
 import pytest
@@ -31,6 +32,8 @@ def api(database, tmp_path, request):
                                                 session_secret_file=secret))
     if getattr(request, "param", None) == "Europe":
         settings.roi = ROISettings(name="Europe", countries=["FR"])
+    if getattr(request, "param", None) == "France":
+        settings.api.live_map_cache = True
     settings.api.frontend_config_file = frontend
     dist = tmp_path / "frontend-dist"
     (dist / "assets").mkdir(parents=True)
@@ -441,8 +444,6 @@ def test_invalid_queries_fail_explicitly(api, url):
     ("identity", None), ("", None),
 ])
 def test_map_gzip_negotiation(api, database, feature, encoding, expected):
-    from copy import deepcopy
-
     for index in range(8):
         webcam = deepcopy(feature)
         webcam["properties"]["instrument"] = f"win{index + 1000000}_snow_t0_g0p0s0"
@@ -459,8 +460,8 @@ def test_map_gzip_negotiation(api, database, feature, encoding, expected):
         assert int(response.headers["Content-Length"]) < len(plain.content)
 
 
-@pytest.mark.parametrize("api", ["Europe"], indirect=True)
-def test_europe_live_map_revalidates_and_respects_blacklist(api, database, feature):
+@pytest.mark.parametrize("api", ["Europe", "France"], indirect=True)
+def test_live_map_revalidates_and_respects_blacklist(api, database, feature):
     feature["properties"]["history"] += "; country=FR"
     assert seed(database, feature).accepted == 1
     api.app.state.live_map.invalidate()
@@ -486,3 +487,20 @@ def test_europe_live_map_revalidates_and_respects_blacklist(api, database, featu
     assert filtered.status_code == 200
     assert filtered.headers["ETag"] != version
     assert filtered.json()["counts"]["cameras"] == 0
+
+
+def test_hide_white_keeps_stale_siblings_of_visible_sites(api, database, feature):
+    stale = deepcopy(feature)
+    stale["properties"]["instrument"] = "win7654321_snow_t0_g0p0s0"
+    stale["properties"]["history"] = stale["properties"]["history"].replace("2026-11-17T10:", "2026-11-17T06:")
+    assert seed(database, stale).accepted == 1
+    with database.connection() as connection:
+        connection.execute("UPDATE output SET download_timestamp = '2026-11-17T06:00:00Z'")
+    assert seed(database, feature).accepted == 1
+
+    params = {"at": "2026-11-17T10:10:00Z", "compact": "true", "qualified_only": "false"}
+    full = api.get("/api/map", params=params).json()
+    hidden = api.get("/api/map", params={**params, "omit_white": "true"}).json()
+    assert hidden == full
+    assert hidden["counts"] == {"sites": 1, "cameras": 2}
+    assert {camera[8] for camera in hidden["features"][0][8]} == {"fresh", "expired"}
