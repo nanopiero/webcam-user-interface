@@ -57,7 +57,7 @@ function Observations({ configuration }: { configuration: FrontendConfiguration 
   const [status, setStatus] = useState<CollectionStatus | null>(null);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
-  const [hideWhite, setHideWhite] = useState(false);
+  const [hideWhite, setHideWhite] = useState(() => configuration.roi.name.trim().toLowerCase() === "europe");
   const [qualifiedOnly, setQualifiedOnly] = useState(true);
   const [altitudeBand, setAltitudeBand] = useState<AltitudeBand>("all");
   const [showObserved, setShowObserved] = useState(true);
@@ -74,7 +74,7 @@ function Observations({ configuration }: { configuration: FrontendConfiguration 
   const [explorerOpen, setExplorerOpen] = useState(false);
   const [diagrams, setDiagrams] = useState<DiagramRequest[]>([]);
   const administrator = useAdministrator();
-  const { data, busy, error: mapError } = useMapData(parameter, at, revision, countries, qualifiedOnly);
+  const { data, busy, error: mapError } = useMapData(parameter, at, revision, countries, qualifiedOnly, hideWhite);
   const displayError = error || mapError;
 
   useEffect(() => {
@@ -109,10 +109,11 @@ function Observations({ configuration }: { configuration: FrontendConfiguration 
       const variant = siteForAltitude(site, altitudeBand, data?.parameter ?? parameter);
       return variant ? [variant] : [];
     });
-    return variants.filter(site => (!hideWhite || site.properties.cls !== "white") && (!query ||
+    const matching = variants.filter(site => (!hideWhite || site.properties.cls !== "white") && (!query ||
       searchable([site.properties.name, site.properties.platform,
         ...site.properties.cams.flatMap(camera => [camera.name, camera.provider_kind, camera.source_stream_id])].join(" ")).includes(query)))
-      .sort((a, b) => (a.properties.name ?? a.properties.platform).localeCompare(b.properties.name ?? b.properties.platform));
+    return query ? matching.sort((a, b) =>
+      (a.properties.name ?? a.properties.platform).localeCompare(b.properties.name ?? b.properties.platform)) : matching;
   }, [countrySites, data, search, hideWhite, showObserved, altitudeBand, parameter]);
   const selected = sites.find(site => site.properties.id === selectedId) ?? null;
   const additional = useMemo(() => {

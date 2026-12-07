@@ -4,6 +4,8 @@ import { siteForCameras } from "./presentation";
 
 /** Replace refreshed countries, including deletions, and retain hidden cached countries. */
 export function mergeMapPayload(previous: MapPayload | null, incoming: MapPayload, refreshed: CountrySelection): MapPayload {
+  if (!previous || previous.features.every(site =>
+    site.properties.cams.every(camera => refreshed.has(camera.country ?? null)))) return incoming;
   const groups = new Map<string, { site: SiteFeature; cameras: Map<string, Camera> }>();
   function add(site: SiteFeature, cams: Camera[]) {
     let group = groups.get(site.properties.id);

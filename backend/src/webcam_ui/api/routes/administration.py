@@ -53,6 +53,8 @@ def add(request: Request, processing_stream_id: str, body: BlacklistEntry):
     session = request.app.state.security.require(request, write=True)
     if not request.app.state.queries.set_blacklisted(processing_stream_id, body.reason, session["user"]):
         raise HTTPException(404, "webcam not found")
+    if request.app.state.live_map:
+        request.app.state.live_map.invalidate()
     return {"processing_stream_id": processing_stream_id, "blacklisted": True}
 
 
@@ -60,3 +62,5 @@ def add(request: Request, processing_stream_id: str, body: BlacklistEntry):
 def remove(request: Request, processing_stream_id: str):
     request.app.state.security.require(request, write=True)
     request.app.state.queries.unblacklist(processing_stream_id)
+    if request.app.state.live_map:
+        request.app.state.live_map.invalidate()

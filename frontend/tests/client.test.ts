@@ -28,7 +28,7 @@ it("requests timezone-aware ranges and continuation cursors without silently dis
   expect(url.searchParams.get("start")).toBe("2026-11-17T00:00:00Z");
 });
 
-it("requests all selected countries explicitly and bypasses the browser cache on refresh", async () => {
+it("requests all selected countries explicitly and retrieves a fresh response when no validator is supplied", async () => {
   const fetch = vi.fn().mockResolvedValue(new Response("{}"));
   vi.stubGlobal("fetch", fetch);
   await getMap("snow", null, undefined, { countries: ["FR", "DE"], includeUnknownCountry: false });
@@ -37,4 +37,33 @@ it("requests all selected countries explicitly and bypasses the browser cache on
   expect(url.searchParams.get("include_unknown_country")).toBe("false");
   expect(url.searchParams.get("qualified_only")).toBe("true");
   expect(fetch.mock.calls[0][1].cache).toBe("no-store");
+});
+
+it("decodes compact marker tuples while requesting omission of all-white sites", async () => {
+  const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+    type: "CompactMap", parameter: "visibility", counts: { sites: 1, cameras: 1 },
+    features: [["site", "platform", "Site", 2, 47, "visibility.200_500", false, false,
+      [["camera", "Camera", 2, 47, 800, "FR", "visibility.200_500", false, "ageing", null,
+        200, 400, "skaping", "source"]]]],
+  })));
+  vi.stubGlobal("fetch", fetch);
+  const response = await getMap("visibility", null, undefined, { omitWhite: true });
+  expect(new URL(fetch.mock.calls[0][0], "https://example.test").searchParams.get("omit_white")).toBe("true");
+  expect(response?.features[0]).toMatchObject({
+    geometry: { coordinates: [2, 47] },
+    properties: { id: "site", n: 1, cams: [{ p: "camera", altitude: 800, country: "FR",
+      freshness: "ageing", vl: 200, vu: 400, provider_kind: "skaping", source_stream_id: "source" }] },
+  });
+});
+
+it("sends the exact marker validator and handles 304 without parsing a body", async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({
+    type: "FeatureCollection", features: [],
+  }), { headers: { ETag: 'W/"snow"' } }))
+    .mockResolvedValueOnce(new Response(null, { status: 304 }));
+  vi.stubGlobal("fetch", fetch);
+  const initial = await getMap("snow", null);
+  expect(initial?.etag).toBe('W/"snow"');
+  await expect(getMap("snow", null, undefined, {}, initial?.etag)).resolves.toBeNull();
+  expect(fetch.mock.calls[1][1].headers.get("If-None-Match")).toBe('W/"snow"');
 });

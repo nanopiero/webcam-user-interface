@@ -20,7 +20,7 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-def api(database, tmp_path):
+def api(database, tmp_path, request):
     password = tmp_path / "password_hash"
     password.write_text(PasswordHasher().hash("test-password-long-enough"))
     secret = tmp_path / "session_secret"
@@ -29,6 +29,8 @@ def api(database, tmp_path):
     frontend.write_text('{"map":{"center":[2.398,47.084],"zoom":5.5}}')
     settings = BackendSettings(auth=AuthSettings(password_hash_file=password,
                                                 session_secret_file=secret))
+    if getattr(request, "param", None) == "Europe":
+        settings.roi = ROISettings(name="Europe", countries=["FR"])
     settings.api.frontend_config_file = frontend
     dist = tmp_path / "frontend-dist"
     (dist / "assets").mkdir(parents=True)
@@ -85,6 +87,32 @@ def test_map_exposes_skaping_provider_and_source_for_search_without_inventing_a_
     assert camera["source_stream_id"] == "ska123POV4"
     assert camera["country"] is None
     assert api.get("/api/map", params={**params, "countries": "FR", "include_unknown_country": False}).json()["features"] == []
+
+
+def test_compact_map_preserves_marker_data_and_can_omit_white_sites(api, database, feature):
+    assert seed(database, feature).accepted == 1
+    params = {"parameter": "snow", "at": "2026-11-17T10:10:00Z"}
+    normal = api.get("/api/map", params=params)
+    compact = api.get("/api/map", params={**params, "compact": True})
+    assert compact.status_code == 200
+    assert len(compact.content) < len(normal.content)
+    expected = normal.json()["features"][0]
+    properties = expected["properties"]
+    camera = properties["cams"][0]
+    payload = compact.json()
+    assert payload["type"] == "CompactMap"
+    assert payload["counts"] == normal.json()["counts"]
+    assert payload["features"] == [[
+        properties["id"], properties["platform"], properties["name"], *expected["geometry"]["coordinates"],
+        properties["cls"], properties["u"], False,
+        [[camera[key] for key in ("p", "name", "x", "y", "altitude", "country", "cls",
+                                   "u", "freshness", "w", "vl", "vu", "provider_kind", "source_stream_id")]],
+    ]]
+    expired = {"parameter": "snow", "at": "2026-11-18T10:10:00Z", "compact": True}
+    assert api.get("/api/map", params=expired).json()["features"][0][5] == "white"
+    hidden = api.get("/api/map", params={**expired, "omit_white": True}).json()
+    assert hidden["features"] == []
+    assert hidden["counts"] == {"sites": 0, "cameras": 0}
 
 
 def test_country_requests_and_deployment_bbox_filter_previously_stored_webcams(api, database, feature):
@@ -405,3 +433,56 @@ def test_unicode_login_is_rejected_without_server_error(api):
     "/api/webcams/missing", "/api/webcams/missing/history"])
 def test_invalid_queries_fail_explicitly(api, url):
     assert api.get(url).status_code in (404, 422)
+
+
+@pytest.mark.parametrize("encoding,expected", [
+    ("gzip", "gzip"), ("GZIP; q=0.5", "gzip"), ("br, *;q=0.5", "gzip"),
+    ("gzip;q=0, *;q=1", None), ("gzip;q=0.5, identity;q=1", None),
+    ("identity", None), ("", None),
+])
+def test_map_gzip_negotiation(api, database, feature, encoding, expected):
+    from copy import deepcopy
+
+    for index in range(8):
+        webcam = deepcopy(feature)
+        webcam["properties"]["instrument"] = f"win{index + 1000000}_snow_t0_g0p0s0"
+        assert seed(database, webcam).accepted == 1
+    params = {"parameter": "snow", "at": "2026-11-17T10:10:00Z", "compact": True}
+    response = api.get("/api/map", params=params, headers={"Accept-Encoding": encoding})
+    plain = api.get("/api/map", params=params, headers={"Accept-Encoding": "identity"})
+    assert response.status_code == 200
+    assert response.headers.get("Content-Encoding") == expected
+    assert response.headers["Vary"] == plain.headers["Vary"] == "Accept-Encoding"
+    assert len(plain.content) >= 1024
+    assert response.content == plain.content
+    if expected:
+        assert int(response.headers["Content-Length"]) < len(plain.content)
+
+
+@pytest.mark.parametrize("api", ["Europe"], indirect=True)
+def test_europe_live_map_revalidates_and_respects_blacklist(api, database, feature):
+    feature["properties"]["history"] += "; country=FR"
+    assert seed(database, feature).accepted == 1
+    api.app.state.live_map.invalidate()
+    scope = {"compact": "true", "countries": "FR", "include_unknown_country": "false"}
+    live = api.get("/api/map", params=scope)
+    assert live.status_code == 200
+    assert live.json()["counts"]["cameras"] == 1
+    assert live.headers["Cache-Control"] == "private, no-cache"
+    assert int(live.headers["X-Map-Snapshot-Age"]) >= 0
+    version = live.headers["ETag"]
+    condition = {"If-None-Match": version, "Accept-Encoding": "identity"}
+    repeated = api.get("/api/map", params=scope, headers=condition)
+    assert repeated.status_code == 304
+    assert repeated.content == b""
+    assert repeated.headers["Vary"] == "Accept-Encoding"
+    assert "ETag" not in api.get("/api/map", params={**scope, "at": "2026-11-17T10:10:00Z"}).headers
+    assert "ETag" not in api.get("/api/map", params={**scope, "countries": "DE"}).headers
+    camera_id = live.json()["features"][0][8][0][0]
+    csrf = login(api)
+    assert api.put(f"/api/admin/blacklist/{camera_id}", json={"reason": "test"},
+                   headers={"X-CSRF-Token": csrf}).status_code == 200
+    filtered = api.get("/api/map", params=scope, headers=condition)
+    assert filtered.status_code == 200
+    assert filtered.headers["ETag"] != version
+    assert filtered.json()["counts"]["cameras"] == 0

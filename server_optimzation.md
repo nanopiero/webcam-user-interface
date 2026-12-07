@@ -16,3 +16,9 @@ On the VM, the full Europe map took 2.87–3.07 seconds to first byte and return
 ## Verification
 
 Measure first byte, first useful markers, payload size, and refresh cost before and after each step. Test with the browsers in use and with 10 and 100 simultaneous viewers. Recheck the compact snapshot query with `EXPLAIN (ANALYZE, BUFFERS)` and compare query or index changes against the baseline. Consider progressive batches if the compact snapshot still takes too long to draw or deliver. Verify that an unsuccessful refresh leaves the previous snapshot usable and that filter changes preserve the map view.
+
+## Live cache scope
+
+The API warms the compact live Europe view in memory and refreshes it in the background. Each refresh queries once for snow and once for visibility, then prepares four snow filter combinations and two visibility combinations. Historical queries and custom scopes still run on demand. The snapshot age header reports the time since the last successful check. An unchanged marker response retains its ETag and map timestamp so a browser can revalidate it without downloading it again. Blacklist writes invalidate the live cache immediately.
+
+Each cached response is still a complete view. The stable site and camera IDs can support a later comparison between snapshots. Measure the benefit of marker deltas before retaining multiple versions or designing a delta response.

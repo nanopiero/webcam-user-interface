@@ -6,6 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from webcam_ui.api.geography import deployment_bounds, empty_bounds
+from webcam_ui.api.map_response import MapRepresentation, encode_map
 from webcam_ui.api.presentation import build_history, build_map, decode_cursor
 from webcam_ui.ingestion.parser import timestamp
 from webcam_ui.providers.links import published_links
@@ -35,7 +36,8 @@ def map_data(request: Request, parameter: Parameter = "snow", at: str | None = N
              bbox: str | None = Query(default=None, max_length=128),
              altitude_band: Literal["all", "low", "middle", "high"] = "all",
              countries: str | None = Query(default=None, max_length=2048),
-             include_unknown_country: bool = True, qualified_only: bool = True):
+             include_unknown_country: bool = True, qualified_only: bool = True,
+             compact: bool = False, omit_white: bool = False):
     at_time = instant(at, datetime.now(UTC))
     bounds = None
     if bbox is not None:
@@ -54,15 +56,26 @@ def map_data(request: Request, parameter: Parameter = "snow", at: str | None = N
         selected_countries = list(dict.fromkeys(value.strip().upper() for value in countries.split(","))) if countries.strip() else []
         if any(code not in deployment.filters.allowed_countries for code in selected_countries):
             raise HTTPException(422, "countries must be listed in filters.allowed_countries")
+    accept_encoding = request.headers.get("accept-encoding", "")
+    cache = request.app.state.live_map
+    if (cache and compact and at is None and bbox is None and altitude_band == "all"
+            and not include_unknown_country and set(selected_countries) == set(deployment.roi.countries)):
+        snapshot = cache.get(parameter)
+        if snapshot is None:
+            raise HTTPException(503, "Live map is warming up. Retry shortly.", headers={"Retry-After": "5"})
+        variant = snapshot.variants[qualified_only if parameter == "snow" else True, omit_white]
+        return variant.response(accept_encoding, request.headers.get("if-none-match", ""), snapshot.age())
     bounds = deployment_bounds(bounds, deployment.filters.bounding_box)
-    if empty_bounds(bounds):
-        return build_map([], parameter, at_time, freshness, qualified_only)
-    rows = request.app.state.queries.map_rows(parameter, at_time, settings.maximum_map_cameras,
-                                            bounds, altitude_band,
-                                            selected_countries, include_unknown_country, qualified_only)
-    if len(rows) > settings.maximum_map_cameras:
-        raise HTTPException(413, "map contains too many cameras; request a smaller bbox")
-    return build_map(rows, parameter, at_time, freshness, qualified_only)
+    rows = []
+    if not empty_bounds(bounds):
+        rows = request.app.state.queries.map_rows(parameter, at_time, settings.maximum_map_cameras,
+                                                bounds, altitude_band,
+                                                selected_countries, include_unknown_country, qualified_only)
+        if len(rows) > settings.maximum_map_cameras:
+            raise HTTPException(413, "map contains too many cameras; request a smaller bbox")
+    payload = build_map(rows, parameter, at_time, freshness, qualified_only,
+                        compact=compact, omit_white=omit_white)
+    return MapRepresentation(encode_map(payload)).response(accept_encoding)
 
 
 @router.get("/webcams/{processing_stream_id}")

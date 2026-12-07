@@ -1,6 +1,7 @@
 """Application assembly and dependency lifetime. Route modules contain the HTTP contracts."""
 
 import logging
+from asyncio import to_thread
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -9,6 +10,7 @@ from psycopg import Error as PostgresError
 from psycopg_pool import PoolTimeout
 
 from webcam_ui.api.frontend import attach_frontend
+from webcam_ui.api.live_map import LiveMapCache
 from webcam_ui.providers.catalogue import SupplementaryCatalogue
 from webcam_ui.providers.skaping import SkapingImages
 from webcam_ui.providers.windy import WindyImages
@@ -28,12 +30,21 @@ def create_app(settings: BackendSettings, *, database: Database | None = None,
     provider = provider or WindyImages(settings.providers)
     skaping = skaping or SkapingImages(settings.providers)
 
+    queries = Queries(database)
+    live_map = LiveMapCache(settings, queries) if settings.roi.name.casefold() == "europe" else None
+
     @asynccontextmanager
     async def lifespan(app):
         database.open()
         try:
             database.migrate()
-            yield
+            if live_map:
+                live_map.start()
+            try:
+                yield
+            finally:
+                if live_map:
+                    await to_thread(live_map.close)
         finally:
             provider.close()
             skaping.close()
@@ -42,7 +53,8 @@ def create_app(settings: BackendSettings, *, database: Database | None = None,
     app = FastAPI(title="Webcam observations API", version="0.1.0", lifespan=lifespan)
     app.state.settings = settings
     app.state.database = database
-    app.state.queries = Queries(database)
+    app.state.queries = queries
+    app.state.live_map = live_map
     app.state.security = security
     app.state.provider = provider
     app.state.skaping = skaping

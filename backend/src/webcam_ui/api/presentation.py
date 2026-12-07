@@ -13,7 +13,7 @@ from webcam_ui.settings import FreshnessSettings
 
 
 def build_map(rows: list[dict], parameter: str, at: datetime, freshness: FreshnessSettings,
-              qualified_only: bool = True) -> dict:
+              qualified_only: bool = True, *, compact: bool = False, omit_white: bool = False) -> dict:
     sites = {}
     fresh_cutoff = at - timedelta(minutes=freshness.fresh_minutes)
     expired_cutoff = at - timedelta(minutes=freshness.max_age_minutes)
@@ -37,15 +37,16 @@ def build_map(rows: list[dict], parameter: str, at: datetime, freshness: Freshne
                   "x": row["longitude"], "y": row["latitude"],
                   "altitude": row.get("altitude"),
                   "country": row.get("country"),
-                  "qs": qualification,
                   "freshness": age_band,
                   "cls": icon, "u": uncertain, "w": reason,
-                  "t": row["download_timestamp"].isoformat() if row.get("download_timestamp") else None,
                   "vl": row.get("visibility_lower") if usable else None,
-                  "vu": row.get("visibility_upper") if usable else None,
-                  "value": row.get("visibility_center") if usable else None}
+                  "vu": row.get("visibility_upper") if usable else None}
+        if not compact:
+            camera.update(qs=qualification, t=downloaded.isoformat() if downloaded else None,
+                          value=row.get("visibility_center") if usable else None)
         site["cams"].append(camera)
     features = []
+    total_cameras = 0
     for site in sites.values():
         cameras = site["cams"]
         counts = Counter(camera["cls"] for camera in cameras)
@@ -59,17 +60,43 @@ def build_map(rows: list[dict], parameter: str, at: datetime, freshness: Freshne
             tied = [name for name, count in counts.items() if count == counts[modal]]
             if len(tied) > 1:
                 site["tie"] = True
-                site["pie"] = [camera["cls"] for camera in cameras][:12]
-                site["pien"] = len(site["pie"])
+                if not compact:
+                    site["pie"] = [camera["cls"] for camera in cameras][:12]
+                    site["pien"] = len(site["pie"])
         site["n"] = len(cameras)
         site["u"] = any(camera["u"] for camera in cameras)
-        features.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": [
-            sum(camera["x"] for camera in cameras) / len(cameras),
-            sum(camera["y"] for camera in cameras) / len(cameras)]}, "properties": site})
-    return {"type": "FeatureCollection", "parameter": parameter, "at": at.isoformat(),
-            "freshness": freshness.model_dump(),
-            "qualified_only": qualified_only,
-            "counts": {"sites": len(features), "cameras": len(rows)}, "features": features}
+        # A mixed group can become coloured when filtered by altitude or country.
+        if omit_white and site["cls"] == "white" and all(camera["cls"] == "white" for camera in cameras):
+            continue
+        total_cameras += len(cameras)
+        x = sum(camera["x"] for camera in cameras) / len(cameras)
+        y = sum(camera["y"] for camera in cameras) / len(cameras)
+        if compact:
+            # Keep this order in sync with CompactCamera and CompactSite in the frontend.
+            marker_cameras = [
+                [c["p"], c["name"], c["x"], c["y"], c["altitude"], c["country"],
+                 c["cls"], c["u"], c["freshness"], c["w"], c["vl"], c["vu"],
+                 c["provider_kind"], c["source_stream_id"]]
+                for c in cameras
+            ]
+            features.append([site["id"], site["platform"], site["name"], x, y, site["cls"],
+                             site["u"], site.get("tie", False), marker_cameras])
+        else:
+            features.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": [x, y]},
+                             "properties": site})
+    return {"type": "CompactMap" if compact else "FeatureCollection",
+            "parameter": parameter, "at": at.isoformat(), "freshness": freshness.model_dump(),
+            "qualified_only": qualified_only if not compact or parameter == "snow" else True, "counts": {"sites": len(features), "cameras": total_cameras},
+            "features": features}
+
+
+def compact_without_white(payload: dict) -> dict:
+    # Keep mixed groups so local altitude and country filters can still recolour a site.
+    features = [site for site in payload["features"]
+                if site[5] != "white" or any(camera[6] != "white" for camera in site[8])]
+    return {**payload, "features": features, "counts": {
+        "sites": len(features), "cameras": sum(len(site[8]) for site in features),
+    }}
 
 
 def encode_cursor(row: dict) -> str:

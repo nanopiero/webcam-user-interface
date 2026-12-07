@@ -36,10 +36,10 @@ export interface Camera {
   cls: string;
   u: boolean;
   w: string | null;
-  t: string | null;
+  t?: string | null;
   vl: number | null;
   vu: number | null;
-  value: number | null;
+  value?: number | null;
 }
 
 export interface SiteFeature {
@@ -64,6 +64,7 @@ export interface FreshnessPolicy {
 }
 
 export interface MapPayload {
+  etag?: string;
   type: "FeatureCollection";
   parameter: Parameter;
   at: string;
@@ -71,6 +72,22 @@ export interface MapPayload {
   freshness?: FreshnessPolicy;
   counts: { sites: number; cameras: number };
   features: SiteFeature[];
+}
+
+export type CompactCamera = [
+  id: string, name: string, x: number, y: number, altitude: number | null, country: string | null,
+  classification: string, uncertain: boolean, freshness: Camera["freshness"], reason: string | null,
+  lower: number | null, upper: number | null, provider: string | null, source: string | null,
+];
+
+export type CompactSite = [
+  id: string, platform: string, name: string | null, x: number, y: number, classification: string,
+  uncertain: boolean, tie: boolean, cameras: CompactCamera[],
+];
+
+export interface CompactMapPayload extends Omit<MapPayload, "type" | "features"> {
+  type: "CompactMap";
+  features: CompactSite[];
 }
 
 export interface SupplementaryFeature {
