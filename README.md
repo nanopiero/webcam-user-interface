@@ -117,3 +117,21 @@ set `WEBCAM_TEST_DATABASE_URL` to an exclusively disposable PostgreSQL test data
 Each test uses its own schema. These tests never read or change operational data.
 Frontend development requires Node 22.22.2 or newer (or the supplied Node 22 build container).
 The final runtime container serves compiled assets with Python; Node is only used during builds.
+
+## Development methodology
+
+A substantial portion of the source code was generated using AI-assisted software
+development tools, based on human-defined specifications and architectural
+requirements. The use of these tools does not imply that the generated code is
+free of third-party intellectual property rights.
+
+## Licence
+
+The project-owned source code and documentation are released under the
+[MIT License](LICENSE), to the extent that the project copyright holder has
+the rights to grant this licence.
+
+Third-party libraries, geographical data, provider logos and other separately
+licensed material are not relicensed under MIT. See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for their provenance, applicable
+licences and outstanding verification items.
